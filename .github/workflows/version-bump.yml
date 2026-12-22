@@ -24,6 +24,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
 
     steps:
       - name: Checkout repository
@@ -52,8 +55,39 @@ jobs:
         if: ${{ github.event.inputs.dry_run != 'true' }}
         run: |
           npm version ${{ github.event.inputs.bump }} -m "chore(release): bump version to v%s"
-          git push --follow-tags
+          version=$(node -p "require('./package.json').version")
+          if [[ "${{ vars.GENERATED_PR_MODE == 'enabled' }}" == true ]]; then
+            set -euo pipefail
+            base=main
+            [[ "$base" == main || "$base" == develop ]] || exit 2
+            head=$(git rev-parse HEAD)
+            parent=$(git rev-parse HEAD^)
+            branch="generated/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            [[ "$(git rev-list --parents -n1 HEAD)" == "$head $parent" ]] || exit 3
+            remote=$(git ls-remote --exit-code origin "refs/heads/$base" | cut -f1)
+            [[ "$remote" == "$parent" ]] || { echo "Base advanced. Regenerate on the new head."; exit 4; }
+            git diff --name-only --no-renames -z "$parent" "$head" > "$RUNNER_TEMP/generated-paths"
+            [[ -s "$RUNNER_TEMP/generated-paths" ]] || exit 0
+            while IFS= read -r -d '' file; do
+              case "$file" in
+                package.json|package-lock.json|npm-shrinkwrap.json) ;;
+                *) echo "Unexpected generated file"; exit 5 ;;
+              esac
+              case "$file" in *.sh|*.py|*.yml|*.yaml|*.js|*.ts) exit 6 ;; esac
+              mode=$(git ls-tree "$head" -- "$file" | cut -d' ' -f1)
+              [[ -z "$mode" || "$mode" == 100644 ]] || exit 7
+            done < "$RUNNER_TEMP/generated-paths"
+            git push origin "$head:refs/heads/$branch"
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls" -f base="$base" -f head="$branch" -f title="Generated update from run $GITHUB_RUN_ID" -f body="Source $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .number)
+            [[ "$pr" =~ ^[0-9]+$ ]]
+            echo "Generated PR #$pr"
+            echo "Manual review required for version or source code changes."
+            echo "After review, publish $version from the merged version commit." >> "$GITHUB_STEP_SUMMARY"
+          else
+            git push --follow-tags
+          fi
         env:
+          GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Dry run summary
