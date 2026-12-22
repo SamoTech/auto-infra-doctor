@@ -29,7 +29,7 @@
     "dotenv": "^16.4.0"
   },
   "devDependencies": {
-    "vitest": "^1.6.0"
+    "vitest": "^5.1.2"
   },
   "scripts": {
     "dev": "vercel dev",
